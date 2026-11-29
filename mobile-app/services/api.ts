@@ -3,16 +3,21 @@ import * as FileSystem from "expo-file-system/legacy";
 
 import {
   cleanBaseUrl,
+  DEFAULT_RENDER_URL,
   getApiBaseUrl,
+  getManualBaseUrl,
   hasManualBaseUrl,
+  recoverFromFailedBaseUrl,
   RENDER_ROUTER_URL,
   resetCachedBaseUrl,
   setManualBaseUrl,
 } from "./apiConfig";
 
 export {
+  DEFAULT_RENDER_URL,
   getApiBaseUrl,
   hasManualBaseUrl,
+  recoverFromFailedBaseUrl,
   RENDER_ROUTER_URL,
   resetCachedBaseUrl,
   setManualBaseUrl,
@@ -336,7 +341,7 @@ export function isLegacyDefaultUrl(url: string | null): boolean {
   );
 }
 
-const RETRYABLE_TUNNEL_STATUSES = new Set([0, 408, 502, 503, 504]);
+const RETRYABLE_TUNNEL_STATUSES = new Set([0, 408, 502, 503, 504, 530]);
 
 function isRetryableTunnelError(err: unknown): boolean {
   if (err instanceof ApiError) {
@@ -346,15 +351,46 @@ function isRetryableTunnelError(err: unknown): boolean {
 }
 
 async function resolveEffectiveBaseUrl(baseUrl?: string): Promise<string> {
+  const manual = await getManualBaseUrl();
   const cleaned = baseUrl ? normalizeBaseUrl(baseUrl) : "";
-  if (hasManualBaseUrl()) {
-    return cleaned || (await getApiBaseUrl());
+  if (manual) {
+    return cleaned || manual;
   }
-  // Jika dalam mode otomatis dan caller mengirim kosong atau URL router default, ambil tunnel aktif
-  if (!cleaned || cleaned.toLowerCase() === RENDER_ROUTER_URL.toLowerCase()) {
+  // Jika mode otomatis dan caller mengirim kosong atau URL router default, ambil URL aktif
+  if (!cleaned || cleaned.toLowerCase() === DEFAULT_RENDER_URL.toLowerCase()) {
     return await getApiBaseUrl();
   }
   return cleaned;
+}
+
+/**
+ * Wrapper anti-putus untuk seluruh request ke backend:
+ * Jika gagal karena network/timeout/502/503/504/530 dan sedang tidak memakai manualServerUrl:
+ * 1. Hapus cachedTunnelUrl & kembali ke DEFAULT_RENDER_URL
+ * 2. Resolve ulang URL backend terbaru dari DEFAULT_RENDER_URL
+ * 3. Retry maksimal 1x (mencegah infinite loop)
+ */
+async function withTunnelFallbackRetry<T>(
+  baseUrl: string,
+  pathLabel: string,
+  executor: (targetBase: string) => Promise<T>
+): Promise<T> {
+  const initialBase = await resolveEffectiveBaseUrl(baseUrl);
+  try {
+    return await executor(initialBase);
+  } catch (err: any) {
+    const manual = await getManualBaseUrl();
+    if (!manual && isRetryableTunnelError(err)) {
+      console.log(
+        `[API AUTO-FALLBACK] Request ke ${initialBase}${pathLabel} gagal (${err?.status ?? "network"}). Reset cache & resolve ulang dari ${DEFAULT_RENDER_URL}...`
+      );
+      const refreshedBase = await recoverFromFailedBaseUrl(initialBase);
+      if (refreshedBase && refreshedBase !== initialBase) {
+        return await executor(refreshedBase);
+      }
+    }
+    throw err;
+  }
 }
 
 async function executeSingleRequest<T>(
@@ -446,23 +482,9 @@ async function request<T>(
     timeoutMs?: number;
   } = {}
 ): Promise<T> {
-  const targetBase = await resolveEffectiveBaseUrl(baseUrl);
-  try {
-    return await executeSingleRequest<T>(targetBase, path, options);
-  } catch (err: any) {
-    // Auto-refresh tunnel URL dari Render Router & retry 1x jika mode otomatis dan error jaringan/502/503/504
-    if (!hasManualBaseUrl() && isRetryableTunnelError(err)) {
-      console.log(
-        `[API AUTO-REFRESH] Request ke ${targetBase}${path} gagal (${err?.status ?? "network"}). Mengambil URL tunnel baru dari Render Router...`
-      );
-      resetCachedBaseUrl();
-      const refreshedBase = await getApiBaseUrl(true);
-      if (refreshedBase && refreshedBase !== targetBase) {
-        return await executeSingleRequest<T>(refreshedBase, path, options);
-      }
-    }
-    throw err;
-  }
+  return withTunnelFallbackRetry(baseUrl, path, (targetBase) =>
+    executeSingleRequest<T>(targetBase, path, options)
+  );
 }
 
 export const api = {
@@ -680,21 +702,13 @@ export const api = {
       return parsed as STTResponse;
     };
 
-    const initialBase = await resolveEffectiveBaseUrl(baseUrl);
     try {
-      return await runUpload(initialBase);
+      return await withTunnelFallbackRetry(baseUrl, "/api/stt", runUpload);
     } catch (err: any) {
-      if (!hasManualBaseUrl() && isRetryableTunnelError(err)) {
-        resetCachedBaseUrl();
-        const refreshedBase = await getApiBaseUrl(true);
-        if (refreshedBase && refreshedBase !== initialBase) {
-          return await runUpload(refreshedBase);
-        }
-      }
       if (err instanceof ApiError) throw err;
       const raw = err?.message ? ` (${err.message})` : "";
       throw new ApiError(
-        `Server STT tidak terjangkau di ${initialBase}${raw}. Pastikan backend & tunnel aktif.`,
+        `Server STT tidak terjangkau${raw}. Pastikan backend & tunnel aktif.`,
         0
       );
     }
@@ -723,19 +737,7 @@ export const api = {
       return JSON.parse(result.body) as SoundDetectResponse;
     };
 
-    const initialBase = await resolveEffectiveBaseUrl(baseUrl);
-    try {
-      return await runUpload(initialBase);
-    } catch (err: any) {
-      if (!hasManualBaseUrl() && isRetryableTunnelError(err)) {
-        resetCachedBaseUrl();
-        const refreshedBase = await getApiBaseUrl(true);
-        if (refreshedBase && refreshedBase !== initialBase) {
-          return await runUpload(refreshedBase);
-        }
-      }
-      throw err;
-    }
+    return await withTunnelFallbackRetry(baseUrl, "/api/classify-sound", runUpload);
   },
 
   synthesizeSpeechBase64: (

@@ -16,7 +16,7 @@ services:
       - ./migrations/001_init_schema.sql:/docker-entrypoint-initdb.d/01_init_schema.sql:ro
       - ./seeds/001_seed_quick_cards.sql:/docker-entrypoint-initdb.d/02_seed_quick_cards.sql:ro
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres} -d ${POSTGRES_DB:-isyarat_kita}"]
+      test: [ "CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres} -d ${POSTGRES_DB:-isyarat_kita}" ]
       interval: 5s
       timeout: 5s
       retries: 10

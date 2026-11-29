@@ -16,7 +16,7 @@ if not exist "venv\Scripts\uvicorn.exe" (
 )
 
 echo [1/2] Memastikan PostgreSQL Docker (isyarat_kita_db) berjalan...
-docker compose up -d >nul 2>&1
+docker compose --profile local-db up -d postgres >nul 2>&1
 if %errorlevel% neq 0 (
     echo [WARN] Docker belum menyala atau dilewati. Pastikan PostgreSQL aktif di port 15432.
 ) else (

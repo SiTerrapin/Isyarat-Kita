@@ -432,10 +432,12 @@ class BisindoVisionService:
             import torch
             import torchvision.transforms as T
 
-            self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+            # Optimasi VPS CPU-only (2 vCPU, 3 GB RAM): paksa CPU & batasi 2 thread
+            torch.set_num_threads(2)
+            self.device = torch.device("cpu")
             checkpoint = torch.load(
                 str(self.model_path),
-                map_location=self.device,
+                map_location=torch.device("cpu"),
                 weights_only=False,
             )
 
