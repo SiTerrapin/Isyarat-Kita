@@ -328,7 +328,7 @@ class BISINDONLPProcessor:
         self, letters: list[str], prev_word: Optional[str] = None
     ) -> dict[str, str]:
         raw_word = self.deduplicate_stream(letters)
-        corrected_word = self.correct_word(raw_word, prev_word=prev_word)
+        corrected_word = raw_word if len(raw_word) <= 1 else self.correct_word(raw_word, prev_word=prev_word)
         return {
             "raw_word": raw_word,
             "corrected_word": corrected_word,
