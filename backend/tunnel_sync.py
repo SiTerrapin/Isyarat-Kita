@@ -1,4 +1,5 @@
 import json
+import os
 import re
 import subprocess
 import sys
@@ -73,7 +74,7 @@ def main() -> int:
         "cloudflared",
         "tunnel",
         "--config",
-        "NUL",
+        os.devnull,
         "--url",
         LOCAL_BACKEND_URL,
     ]
