@@ -311,29 +311,46 @@ export default function SettingsModalScreen() {
 
           {(testResult || serverStatus !== "checking") && (
             <View
-              className={`mt-3 flex-row items-center rounded-2xl px-3.5 py-2.5 ${
+              className={`mt-3 rounded-2xl px-3.5 py-2.5 ${
                 serverStatus === "connected"
                   ? "bg-emerald-50 dark:bg-emerald-950"
                   : "bg-rose-50 dark:bg-rose-950"
               }`}
             >
-              {serverStatus === "connected" ? (
-                <CheckCircle2 size={18} color="#059669" />
-              ) : (
-                <XCircle size={18} color="#E11D48" />
+              <View className="flex-row items-center">
+                {serverStatus === "connected" ? (
+                  <CheckCircle2 size={18} color="#059669" />
+                ) : (
+                  <XCircle size={18} color="#E11D48" />
+                )}
+                <Text
+                  className={`ml-2 flex-1 text-xs font-semibold ${
+                    serverStatus === "connected"
+                      ? "text-emerald-800 dark:text-emerald-300"
+                      : "text-rose-800 dark:text-rose-300"
+                  }`}
+                >
+                  {serverStatus === "connected"
+                    ? `Terhubung ke ${serverUrl}! DB: ${healthInfo?.database}, AI: ${healthInfo?.ai_mode}`
+                    : isManualServerUrl
+                    ? `Gagal terhubung ke URL manual (${serverUrl}): ${
+                        lastHealthError || "Pastikan IP/port backend aktif."
+                      }`
+                    : lastHealthError ||
+                      "Gagal terhubung ke tunnel aktif. Tekan 'Auto Router' untuk menyinkronkan ulang URL terbaru."}
+                </Text>
+              </View>
+              {serverStatus !== "connected" && isManualServerUrl && (
+                <Pressable
+                  onPress={handleResetAutoRouter}
+                  disabled={testing}
+                  className="mt-2 self-start rounded-xl bg-rose-600 px-3 py-1.5 active:bg-rose-700"
+                >
+                  <Text className="text-xs font-bold text-white">
+                    Kembali ke Default Render Router
+                  </Text>
+                </Pressable>
               )}
-              <Text
-                className={`ml-2 flex-1 text-xs font-semibold ${
-                  serverStatus === "connected"
-                    ? "text-emerald-800 dark:text-emerald-300"
-                    : "text-rose-800 dark:text-rose-300"
-                }`}
-              >
-                {serverStatus === "connected"
-                  ? `Terhubung ke ${serverUrl}! DB: ${healthInfo?.database}, AI: ${healthInfo?.ai_mode}`
-                  : lastHealthError ||
-                    "Gagal terhubung. Pastikan server Uvicorn aktif & port 8000 terbuka di Firewall."}
-              </Text>
             </View>
           )}
         </View>

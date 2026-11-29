@@ -1,184 +1,195 @@
 # 🤟 Isyarat Kita
 
-**Isyarat Kita** adalah aplikasi asisten komunikasi inklusif dua arah berbasis kecerdasan buatan (AI) untuk **Teman Tuli** dan masyarakat umum. Aplikasi ini menerjemahkan **Bahasa Isyarat Indonesia (BISINDO)** secara *real-time* dari kamera menjadi teks natural dan suara (Text-to-Speech), mendukung obrolan dua arah (**Chat AI** & **Speech-to-Text**), serta dilengkapi fitur **Peringatan Suara Darurat (Sound Alert)** berbasis audio AI dan getaran perangkat.
+**Isyarat Kita** adalah aplikasi asisten komunikasi inklusif dua arah berbasis kecerdasan buatan (AI) untuk **Teman Tuli** dan masyarakat umum. Aplikasi ini menerjemahkan **Bahasa Isyarat Indonesia (BISINDO)** secara *real-time* dari kamera menjadi kalimat natural Bahasa Indonesia dan suara (Text-to-Speech), mendukung obrolan dua arah (**Chat AI** & **Speech-to-Text**), serta dilengkapi **Peringatan Suara Darurat (Sound Alert)** berbasis audio AI dan getaran perangkat.
 
 ---
 
-## 1. Tech Stack & Arsitektur
+## 1. Deskripsi Proyek & Arsitektur Singkat
 
-| Lapisan | Teknologi | Peran Utama |
-| :--- | :--- | :--- |
-| **Backend API** | **FastAPI** (Python 3.11+), Uvicorn | REST API inferensi AI, autentikasi JWT, manajemen kartu & riwayat |
-| **Vision AI (BISINDO)** | **PyTorch** (`ConvNeXt-Tiny` *Gated Multimodal*) + **MediaPipe** (`HandLandmarker` 156-dim) | Deteksi landmark tangan & klasifikasi abjad BISINDO dengan filter anti-*false-positive* |
-| **Hybrid NLP & Chat AI** | **Google Gemini (`gemini-2.5-flash`)** + **Sastrawi** & **RapidFuzz** | Pemisahan & koreksi ejaan jari menjadi kalimat natural + balasan Chat AI (dengan *offline fallback* JSONL) |
-| **Audio AI (STT, TTS, Alert)** | **faster-whisper**, **edge-tts** / **gTTS**, **AudioSet AST** (`MIT/ast-finetuned-audioset`) + analisis spektral | Transkripsi suara ke teks, Multi-Voice TTS Bahasa Indonesia, dan deteksi suara darurat (klakson, sirene, alarm, bel) |
-| **Database** | **PostgreSQL 16** (SQLAlchemy + `psycopg2-binary`) | **Auto-Fallback DB**: prioritas PostgreSQL lokal (Docker), otomatis *fallback* ke PostgreSQL Cloud (**Neon**) jika lokal tidak aktif |
-| **Mobile App** | **React Native (Expo SDK 58)**, Expo Router, TypeScript, NativeWind v4, **`react-native-vision-camera`**, `expo-audio` | Aplikasi Android/iOS dengan kamera *live stream* native tanpa *shutter lag* |
-| **Arsitektur Koneksi** | **Dynamic Cloudflare Tunnel** + **Render Router** (`https://isyarat-kita.onrender.com`) | Backend AI berjalan cepat di PC/server lokal via Cloudflare Tunnel, URL aktif otomatis disinkronkan ke Render Router sehingga **APK tidak perlu di-build ulang** saat link tunnel berganti |
+### Fitur Utama
+- **Translator Isyarat → Suara & Teks:** Deteksi abjad BISINDO *real-time* via `react-native-vision-camera`, *stability buffer* 3 frame, koreksi kata otomatis, perangkaian kalimat natural, **Chat AI** dua arah, dan **Multi-Voice TTS** (Mas Ardi, Mbak Gadis, Duet, gTTS, Expo Speech offline).
+- **Translator Suara ↔ Teks (Chat):** Percakapan bergantian 1 perangkat (*Teman Tuli* vs *Lawan Bicara*) dengan rekam suara ke teks (`faster-whisper`) dan *Auto-Speak* TTS.
+- **Peringatan Suara Darurat (Sound Alert):** Pemantauan suara sekitar cepat tanggap (klakson, sirine/alarm, teriakan, bel/ketukan pintu) dengan 3 mode sensitivitas (*Tenang*, *Normal*, *Ramai*), filter anti-gesekan mikrofon, dan getaran perangkat.
+- **Kartu Komunikasi Cepat:** Kumpulan frasa siap pakai berkategori (*Darurat*, *Kesehatan*, *Transportasi*, *Transaksi*, *Umum*) dengan mode layar penuh, *pin*, CRUD kartu kustom, dan *offline fallback*.
 
-### Alur Koneksi Dinamis
+### Tech Stack
+| Lapisan | Teknologi |
+| :--- | :--- |
+| **Backend API** | FastAPI, Uvicorn (`--workers 1`), Pydantic v2, Python 3.11+ |
+| **Vision AI (CPU-Only)** | PyTorch (`ConvNeXt-Tiny` *Gated Multimodal*, `torch.device("cpu")`, `torch.set_num_threads(2)`), MediaPipe (`HandLandmarker` 156-dim), `opencv-python-headless`, Pillow |
+| **Hybrid NLP & Chat AI** | Google Gemini (`gemini-2.5-flash`), Sastrawi, RapidFuzz, dataset JSONL lokal |
+| **Audio AI (STT, TTS, Alert)** | `faster-whisper` (CPU `int8`), `edge-tts`, `gTTS`, `scipy` (analisis spektral) & optional AudioSet AST (`local_files_only=True`) |
+| **Database** | PostgreSQL 16 (SQLAlchemy + `psycopg2-binary`) dengan **Auto-Fallback** (Lokal Docker → Neon Cloud) |
+| **Mobile App** | React Native (Expo SDK 58), Expo Router, TypeScript, NativeWind v4, `react-native-vision-camera`, `expo-audio` |
+| **Koneksi Dinamis** | Dynamic Cloudflare Tunnel (`cloudflared`) + Render Router (`https://isyarat-kita.onrender.com`) |
+
+### Arsitektur Singkat
 ```text
-[PC Backend Lokal: FastAPI :8000]
-        │
-        ▼ (cloudflared via tunnel_sync.py)
-[Cloudflare Quick Tunnel: https://xxxx.trycloudflare.com]
-        │
-        ▼ POST /update-url (otomatis + keep-alive tiap 10 menit)
-[Render Router: https://isyarat-kita.onrender.com]
-        ▲
-        │ GET /get-url (otomatis saat buka app / auto-retry saat link berubah)
-[Mobile App APK: Isyarat Kita]
+[Mobile App (Expo / APK)]
+   │  1. Prioritas URL: Manual Override (Settings) -> Cache -> GET /get-url (Render Router)
+   │  2. Auto-Retry 1x ke Render Router jika tunnel berubah / 502 / 503 / 504 / 530
+   ▼
+[Backend FastAPI (:8000)]  <─── (Opsional mode lokal: Cloudflare Tunnel via tunnel_sync.py)
+   ├── VisionService (MediaPipe + ConvNeXt-Tiny CPU)
+   ├── NLPService (Gemini 2.5 Flash + Sastrawi/RapidFuzz fallback)
+   ├── AudioService (faster-whisper + edge-tts/gTTS + spectral/AST alert)
+   └── Auto-Fallback DB (DATABASE_URL_LOCAL -> fallback ke DATABASE_URL_DEPLOY Neon Cloud)
 ```
 
 ---
 
-## 2. Daftar Menu & Fitur Utama
+## 2. Prasyarat (Prerequisites)
 
-Aplikasi memiliki **4 tab navigasi utama** serta **1 layar modal Pengaturan**:
-
-| Menu / Halaman | File Rute | Fungsi Utama |
+| Software | Versi Minimal | Kegunaan |
 | :--- | :--- | :--- |
-| **Beranda** | `mobile-app/app/(tabs)/index.tsx` | Dashboard utama, indikator status koneksi backend/AI/DB (`/health`), pintasan cepat ke fitur utama, dan ringkasan riwayat terjemahan terbaru. |
-| **Translator** | `mobile-app/app/(tabs)/translator.tsx` | **Mode 1 (Isyarat → Suara & Teks):** Kamera native `react-native-vision-camera` (front/back, Pause/Resume, border hijau saat tangan terdeteksi), *stability buffer* 3 frame, koreksi kata otomatis, tombol *Rangkai & Ucapkan*, **Toggle Chat AI** (balasan dua arah + TTS), dan tampilan Layar Penuh.<br>**Mode 2 (Suara ↔ Teks / Chat):** Percakapan dua arah bergantian (*Saya* vs *Lawan Bicara*) dengan rekam suara STT (`faster-whisper`) dan *Auto-Speak* TTS. |
-| **Suara Darurat** | `mobile-app/app/(tabs)/alert.tsx` | Deteksi cepat tanggap suara sekitar (klakson kendaraan, sirene/alarm darurat, ketukan/bel rumah, suara berbahaya) dengan 3 mode sensitivitas (*Tenang*, *Normal*, *Ramai*), filter anti-gesekan mikrofon, notifikasi visual kontras, dan getaran perangkat (`Vibration`). |
-| **Kartu Cepat** | `mobile-app/app/(tabs)/cards.tsx` | Kumpulan kartu frasa komunikasi siap pakai berkategori (*Darurat*, *Kesehatan*, *Transportasi*, *Transaksi*, *Umum*) dengan fitur *pin*, kartu kustom (CRUD), *offline fallback*, tampilan layar penuh, dan baca suara TTS. |
-| **Pengaturan** *(Modal)* | `mobile-app/app/settings.tsx` | Pengaturan tema (*Terang* / *Gelap* / *Sistem*), konfigurasi URL Backend (**Auto Render Router** atau **Manual Override** + tombol *Simpan & Tes `/health`*), pilihan 5 karakter suara Multi-Voice TTS & kecepatan bicara, pengaturan getaran, serta manajemen akun (*Mode Tamu* / *Login* / *Daftar*). |
+| **Python** | `3.10+` (disarankan `3.11`) | Menjalankan backend FastAPI & model AI |
+| **Node.js & npm** | `Node 18+` (LTS) | Menjalankan Metro bundler & dependensi `mobile-app/` |
+| **Git** | Terbaru | Clone repository |
+| **Docker & Docker Compose** | Terbaru | Menjalankan container production VPS atau PostgreSQL lokal |
+| **Cloudflare Tunnel (`cloudflared`)** | Terbaru *(opsional)* | Diperlukan jika memakai mode *Dynamic Tunnel* via `start_isyarat_kita.bat` |
+| **Android Studio / EAS CLI** | Terbaru *(opsional)* | Build APK Android (`react-native-vision-camera` membutuhkan Development Build / APK, bukan Expo Go standar) |
 
 ---
 
-## 3. Struktur File & Folder
+## 3. Struktur Folder & Penjelasan File Penting
 
 ```text
 Isyarat Kita/
 ├── README.md                                 # Dokumentasi utama proyek
-├── LICENSE                                   # Lisensi proyek (MIT)
-├── .gitignore                                # Aturan pengecualian Git (termasuk .env & model .pth)
+├── LICENSE                                   # Lisensi MIT
+├── .gitignore                                # Mengecualikan .env, venv, node_modules, dan bobot *.pth/*.task
 │
-├── backend/                                  # Server Backend FastAPI + AI Services
-│   ├── start_isyarat_kita.bat                # Launcher 1-klik Windows (FastAPI + Cloudflare Tunnel Sync)
-│   ├── tunnel_sync.py                        # Otomasi cloudflared + sinkronisasi URL & keep-alive ke Render Router
-│   ├── run.bat                               # Launcher cepat Uvicorn lokal saja
-│   ├── Dockerfile                            # Image Docker hemat RAM (CPU-only PyTorch, single worker)
-│   ├── docker-compose.yml                    # Container PostgreSQL 16 lokal (port 15432)
-│   ├── requirements.txt                      # Daftar dependensi Python
-│   ├── .env.example                          # Template variabel environment (tanpa kredensial asli)
-│   ├── app/
-│   │   ├── main.py                           # Entrypoint FastAPI, CORS, lifespan init_db(), GET /health
-│   │   ├── core/
-│   │   │   ├── config.py                     # Pembacaan .env (DB lokal/deploy, AI_MODEL_URL, GEMINI_API_KEY)
-│   │   │   └── security.py                   # Hashing password (bcrypt) & JWT authentication
-│   │   ├── db/
-│   │   │   ├── database.py                   # Auto-Fallback DB (Lokal -> Neon Cloud) & auto-create tabel
-│   │   │   └── models.py                     # Model ORM SQLAlchemy (users, quick_cards, logs, alerts, settings)
-│   │   ├── routers/
-│   │   │   ├── ai.py                         # /api/predict-sign, /api/correct-word, /api/refine-text, /api/chat-ai
-│   │   │   ├── speech.py                     # /api/stt, /api/tts, /api/classify-sound
-│   │   │   ├── auth.py                       # /api/auth/register, /api/auth/login, /api/auth/me
-│   │   │   ├── cards.py                      # CRUD Kartu Cepat
-│   │   │   ├── logs.py                       # Riwayat terjemahan
-│   │   │   ├── alerts.py                     # Riwayat peringatan suara darurat
-│   │   │   └── settings.py                   # Sinkronisasi pengaturan pengguna
-│   │   ├── schemas/                          # Skema validasi Pydantic (ai, auth, cards, logs, alerts, settings)
-│   │   └── services/
-│   │       ├── vision_service.py             # Pipeline BISINDO (MediaPipe + ROI filter + ConvNeXt-Tiny + auto-download)
-│   │       ├── nlp_service.py                # Hybrid NLP (Gemini 2.5 Flash + Sastrawi/RapidFuzz + Chat AI)
-│   │       ├── audio_service.py              # Klasifikasi suara darurat AudioSet AST + filter anti-gesekan mic
-│   │       └── sound_service.py              # Helper pemrosesan audio & TTS/STT
-│   ├── migrations/                           # Skrip migrasi SQL PostgreSQL
-│   ├── seeds/                                # Data awal kartu komunikasi cepat
-│   ├── scripts/                              # Utilitas migrasi, seeder, dan unduh aset model
-│   └── models/                               # Direktori bobot AI (.pth, .task, dataset .jsonl)
+├── backend/                                  # Server REST API FastAPI + AI Services
+│   ├── Dockerfile                            # Image Docker production CPU-only (python:3.11-slim, single worker)
+│   ├── docker-compose.yml                    # Orkestrasi Docker production (backend) & profile local-db (postgres)
+│   ├── .dockerignore                         # Mengecualikan venv, .env, notebook, dataset mentah saat build Docker
+│   ├── .env.example                          # Template lengkap environment variables
+│   ├── requirements.txt                      # Dependensi Python CPU-only (--extra-index-url PyTorch CPU)
+│   ├── run.bat                               # Script Windows: nyalakan PostgreSQL Docker + Uvicorn lokal (--reload)
+│   ├── start_isyarat_kita.bat                # Script Windows: nyalakan Uvicorn + Cloudflare Tunnel Sync ke Render
+│   ├── tunnel_sync.py                        # Otomasi cloudflared + POST /update-url + keep-alive tiap 10 menit
+│   ├── schema_postgres.sql                   # Skema SQL PostgreSQL lengkap (referensi manual)
+│   ├── migrations/                           # Migrasi SQL bertahap (001_init_schema.sql, 002_add_tts_voice.sql)
+│   ├── seeds/                                # Data awal kartu cepat (001_seed_quick_cards.sql)
+│   ├── scripts/                              # Script utilitas: migrate.py, seed.py, download_assets.py
+│   ├── models/                               # Lokasi file model AI (tidak di-commit ke Git)
+│   │   ├── README.md                         # Panduan penempatan bobot model
+│   │   └── bisindo_gloss_conversation_dataset.jsonl  # Dataset contoh kalimat & balasan offline (di-commit)
+│   └── app/
+│       ├── main.py                           # Entrypoint FastAPI, CORS, lifespan init_db(), GET /health
+│       ├── core/config.py                    # Pembacaan .env (DB, JWT, AI_MODEL_URL, GEMINI_API_KEY)
+│       ├── db/database.py                    # Engine SQLAlchemy Auto-Fallback (Local -> Deploy) & create_all()
+│       ├── db/models.py                      # Model ORM 5 tabel (users, quick_cards, logs, alerts, settings)
+│       ├── routers/                          # Endpoint API (ai, speech, auth, cards, logs, alerts, settings, camera_view)
+│       ├── schemas/                          # Skema validasi request/response Pydantic
+│       └── services/                         # vision_service.py, nlp_service.py, audio_service.py, sound_service.py
 │
 └── mobile-app/                               # Aplikasi Mobile React Native (Expo Router)
-    ├── app.json                              # Konfigurasi Expo, izin kamera/mikrofon/getar, plugin VisionCamera
+    ├── app.json                              # Konfigurasi Expo, izin CAMERA/RECORD_AUDIO/VIBRATE, softwareKeyboardLayoutMode
     ├── eas.json                              # Profil EAS Build (preview APK & production)
-    ├── package.json                          # Dependensi & skrip Expo
-    ├── start-expo.ps1                        # Skrip helper menjalankan Metro Expo di Windows
+    ├── package.json                          # Dependensi React Native & Expo SDK 58
+    ├── start-expo.ps1                        # Helper PowerShell menjalankan Metro Expo (LAN / USB / Tunnel)
     ├── app/
     │   ├── _layout.tsx                       # Root Stack Navigator + AppProvider + AuthModal
-    │   ├── settings.tsx                      # Modal Pengaturan (Tema, Server URL, Multi-Voice TTS, Akun)
+    │   ├── settings.tsx                      # Modal Pengaturan (Tema, URL Server, Multi-Voice TTS, Akun)
     │   └── (tabs)/
-    │       ├── _layout.tsx                   # Konfigurasi 4 Bottom Tabs
-    │       ├── index.tsx                     # Halaman Beranda
-    │       ├── translator.tsx                # Halaman Kamera AI BISINDO (VisionCamera) & Chat Suara↔Teks
-    │       ├── alert.tsx                     # Halaman Pemantauan Suara Darurat (Sound Alert)
+    │       ├── _layout.tsx                   # 4 Bottom Tabs (Beranda, Translator, Suara Darurat, Kartu Cepat)
+    │       ├── index.tsx                     # Halaman Beranda & status server
+    │       ├── translator.tsx                # Halaman Kamera BISINDO (VisionCamera) & Chat Suara↔Teks
+    │       ├── alert.tsx                     # Halaman Peringatan Suara Darurat
     │       └── cards.tsx                     # Halaman Kartu Komunikasi Cepat
-    ├── components/
-    │   └── AuthModal.tsx                     # Modal Login & Registrasi akun
-    ├── context/
-    │   └── AppContext.tsx                    # State global (serverUrl dinamis, auth, kartu, riwayat, tema)
-    ├── hooks/
-    │   └── useTTS.ts                         # Hook Multi-Voice TTS terpusat (Edge TTS, gTTS, Expo Speech offline)
+    ├── components/AuthModal.tsx              # Modal Login & Registrasi
+    ├── context/AppContext.tsx                # State global, hydration AsyncStorage, & sinkronisasi URL backend
+    ├── hooks/useTTS.ts                       # Hook Multi-Voice TTS terpusat
     └── services/
-        ├── apiConfig.ts                      # Resolusi URL prioritas (Manual -> Cache -> Render Router /get-url)
-        └── api.ts                            # HTTP & upload client dengan Auto-Refresh & Retry 1x saat tunnel berubah
+        ├── apiConfig.ts                      # Resolusi URL 3-lapis (Manual -> Cache -> Render Router) + recovery
+        └── api.ts                            # HTTP & upload client dengan Auto-Fallback & 1x retry
 ```
 
----
-
-## 4. Prasyarat (Prerequisites)
-
-Pastikan perangkat Anda sudah memiliki software berikut:
-
-- **Python 3.11+** (disarankan 3.11 – 3.13) & `pip`
-- **Node.js 18+ (LTS)** & `npm`
-- **Cloudflare Tunnel (`cloudflared`)** terinstal di `PATH` (diperlukan untuk mode *Dynamic Tunnel* via `tunnel_sync.py`)
-- **Docker Desktop / PostgreSQL 16** *(opsional)* — jika PostgreSQL lokal tidak dijalankan, backend otomatis terhubung ke database cloud Neon yang dikonfigurasi di `DATABASE_URL_DEPLOY`
-- **Android Studio / EAS CLI** *(opsional, untuk build Development Build / APK Android karena menggunakan modul native `react-native-vision-camera`)*
+### Lokasi File Model AI & Cara Mendapatkannya
+File bobot berukuran besar (`*.pth`, `*.task`) dikecualikan di `.gitignore` agar repository tetap ringan:
+1. **`backend/models/bisindo_convnext_tiny_gated_FINAL.pth` (~111 MB):**
+   - **Otomatis:** Jika `AI_MODEL_URL` diisi di `.env` (sudah tersedia URL rilis di `.env.example`), backend **otomatis mengunduhnya** saat pertama kali dijalankan sebelum `torch.load()`.
+   - **Manual:** Unduh dari [GitHub Releases](https://github.com/SiTerrapin/Isyarat-Kita/releases/download/v.03-model-BISINDO/bisindo_convnext_tiny_gated_FINAL.pth) dan simpan ke `backend/models/`.
+2. **`backend/models/hand_landmarker.task` (~7.5 MB):**
+   - Otomatis diunduh oleh `vision_service.py` dari Google Storage jika belum ada, atau jalankan `python scripts/download_assets.py`.
 
 ---
 
-## 5. Cara Instalasi
+## 4. Penjelasan Script Otomasi (`run.bat` & `start_isyarat_kita.bat`)
 
-### A. Clone Repository
+| Script | Fungsi & Perintah yang Dieksekusi | Kapan Dipakai & Prasyarat |
+| :--- | :--- | :--- |
+| **[backend/run.bat](backend/run.bat)** | 1. Masuk ke folder `backend/`.<br>2. Memastikan `venv\Scripts\uvicorn.exe` ada.<br>3. Menjalankan `docker compose --profile local-db up -d postgres` untuk menyalakan PostgreSQL lokal (lanjut dengan warning jika Docker belum aktif).<br>4. Menjalankan `uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload --reload-dir app`. | Dipakai saat **development lokal** di Windows (Wi-Fi LAN / emulator) dengan auto-reload kode Python.<br>**Prasyarat:** `backend\venv` sudah dibuat & library sudah terinstal; Docker Desktop opsional (jika mati, backend otomatis fallback ke DB cloud bila `DATABASE_URL_DEPLOY` diisi). |
+| **[backend/start_isyarat_kita.bat](backend/start_isyarat_kita.bat)** | 1. Masuk ke folder `backend/` (`cd /d "%~dp0"`).<br>2. Membuka jendela CMD ke-1 (*Backend FastAPI*): mengaktifkan `venv` dan menjalankan `uvicorn app.main:app --host 0.0.0.0 --port 8000`.<br>3. Menunggu 3 detik (`timeout /t 3`).<br>4. Membuka jendela CMD ke-2 (*Cloudflare Tunnel Sync*): mengaktifkan `venv` dan menjalankan `python tunnel_sync.py` (menjalankan `cloudflared tunnel --config NUL --url http://127.0.0.1:8000`, mengirim link ke Render Router `/update-url`, dan mengirim *keep-alive* tiap 10 menit). | Dipakai saat **mode demo / presentasi** agar HP di jaringan mana pun (Wi-Fi maupun 4G/5G) bisa memakai APK tanpa build ulang.<br>**Prasyarat:** `backend\venv` siap, `cloudflared` sudah terinstal di `PATH` Windows, dan internet aktif. |
+| **[mobile-app/start-expo.ps1](mobile-app/start-expo.ps1)** | Menjalankan Metro bundler Expo (`npx expo start`) dengan deteksi IP LAN otomatis atau opsi `-Usb` / `-Tunnel`. | Dipakai saat **development frontend** di Windows (`npm run start:lan`, `start:usb`, atau `start:tunnel`).<br>**Prasyarat:** `npm install` sudah dijalankan di `mobile-app/`. |
+
+---
+
+## 5. Panduan Setup Database (Step-by-Step)
+
+Backend mendukung **Auto-Fallback Database** (`backend/app/db/database.py`):
+1. **`DATABASE_URL_LOCAL`** dicoba terlebih dahulu (timeout 3 detik).
+2. Jika PostgreSQL lokal tidak aktif, otomatis beralih ke **`DATABASE_URL_DEPLOY`** (Neon / Supabase Cloud, otomatis menambahkan `sslmode=require`).
+3. Saat FastAPI startup (`lifespan`), `init_db()` otomatis menjalankan `Base.metadata.create_all(bind=engine)` sehingga seluruh 5 tabel langsung terbuat pada database kosong.
+
+### Opsi A: Menggunakan PostgreSQL Lokal (Docker)
+```powershell
+cd backend
+docker compose --profile local-db up -d postgres
+```
+Skema awal (`migrations/001_init_schema.sql`) dan data kartu awal (`seeds/001_seed_quick_cards.sql`) otomatis dijalankan oleh container saat inisialisasi pertama.
+
+### Opsi B: Menggunakan PostgreSQL Cloud (Neon / Supabase) atau Migrasi Manual
+1. Buat database baru di [Neon](https://neon.tech) atau PostgreSQL lokal Anda.
+2. Masukkan connection string ke `backend/.env` pada variabel `DATABASE_URL_DEPLOY` (atau `DATABASE_URL_LOCAL`).
+3. *(Opsional jika ingin menjalankan migrasi & seed kartu cepat secara eksplisit via Python)*:
+   ```powershell
+   cd backend
+   .\venv\Scripts\activate
+   python scripts/migrate.py
+   python scripts/seed.py
+   ```
+   *(Atau import manual file `backend/schema_postgres.sql` ke database PostgreSQL Anda.)*
+
+---
+
+## 6. Panduan Instalasi Library & Konfigurasi Environment
+
+### A. Clone Repository & Salin Environment
 ```bash
 git clone https://github.com/SiTerrapin/Isyarat-Kita.git
 cd "Isyarat Kita"
 ```
+Salin `backend/.env.example` menjadi `backend/.env` lalu isi nilainya:
+```powershell
+copy backend\.env.example backend\.env
+```
+Variabel penting di `backend/.env`:
+- `DATABASE_URL_LOCAL` / `DATABASE_URL_DEPLOY`: Koneksi PostgreSQL (gunakan format `postgresql://user:password@host:port/dbname`).
+- `SECRET_KEY`: String acak minimal 32 karakter untuk JWT.
+- `AI_MOCK_MODE=false` dan `AI_MODEL_URL`: URL download model `.pth`.
+- `GEMINI_API_KEY`: API key Google Gemini (jika dikosongkan, NLP otomatis memakai fallback lokal).
 
-### B. Setup Backend (`backend/`)
-1. Buat *virtual environment* dan instal seluruh dependensi Python:
-   ```powershell
-   cd backend
-   python -m venv venv
-   .\venv\Scripts\activate
-   pip install --upgrade pip
-   pip install -r requirements.txt
-   ```
+### B. Instalasi Backend Python (CPU-Only vs GPU)
+Buat virtual environment di `backend/`:
+```powershell
+cd backend
+python -m venv venv
+.\venv\Scripts\activate
+pip install --upgrade pip
+```
+- **Versi CPU-Only (Direkomendasikan untuk Laptop tanpa NVIDIA GPU & VPS Docker):**
+  ```powershell
+  pip install --no-cache-dir torch torchvision --index-url https://download.pytorch.org/whl/cpu
+  pip install --no-cache-dir -r requirements.txt
+  ```
+- **Versi GPU CUDA *(hanya jika memakai PC dengan NVIDIA GPU)*:**
+  ```powershell
+  pip install -r requirements.txt
+  ```
 
-2. Buat file `backend/.env` dari template `.env.example`, lalu sesuaikan nilainya (**jangan pernah meng-commit `.env` ke Git**):
-   ```env
-   # Auto-Fallback Database:
-   # Prioritas 1: PostgreSQL Lokal (Docker port 15432)
-   # Prioritas 2 (otomatis jika lokal mati): PostgreSQL Cloud (Neon / Supabase)
-   DATABASE_URL_LOCAL=postgresql://user:password@localhost:15432/isyarat_kita
-   DATABASE_URL_DEPLOY=postgresql://user:password@ep-example-pooler.region.aws.neon.tech/isyarat_kita_db?sslmode=require&channel_binding=require
-
-   # JWT Authentication
-   SECRET_KEY=ganti-dengan-secret-key-acak-minimal-32-karakter
-   ALGORITHM=HS256
-   ACCESS_TOKEN_EXPIRE_MINUTES=10080
-
-   # Model AI BISINDO (otomatis diunduh jika AI_MODEL_URL diisi)
-   AI_MOCK_MODE=false
-   AI_MODEL_PATH=models/bisindo_convnext_tiny_gated_FINAL.pth
-   AI_MODEL_URL=https://github.com/SiTerrapin/Isyarat-Kita/releases/download/v.03-model-BISINDO/bisindo_convnext_tiny_gated_FINAL.pth
-   HAND_LANDMARKER_PATH=models/hand_landmarker.task
-   GLOSS_DATASET_PATH=models/bisindo_gloss_conversation_dataset.jsonl
-
-   # Speech-to-Text & Hybrid NLP / Chat AI
-   STT_MODEL_SIZE=tiny
-   GEMINI_API_KEY=masukkan-api-key-gemini-anda
-   GEMINI_MODEL=gemini-2.5-flash
-   ```
-
-3. *(Opsional)* Jika ingin menjalankan PostgreSQL lokal menggunakan Docker:
-   ```powershell
-   docker compose up -d
-   ```
-   > Jika Docker tidak dijalankan, backend akan otomatis beralih ke `DATABASE_URL_DEPLOY` (Neon Cloud) dan membuat seluruh tabel secara otomatis saat startup.
-
-### C. Setup Mobile App (`mobile-app/`)
+### C. Instalasi Mobile App (`mobile-app/`)
 ```powershell
 cd ..\mobile-app
 npm install
@@ -186,43 +197,85 @@ npm install
 
 ---
 
-## 6. Cara Menjalankan (Running)
+## 7. Panduan Menjalankan & Operasional Aplikasi
 
-### Opsi 1: Mode Demo / Sekali Klik (Windows — Direkomendasikan)
-Jalankan file **[backend/start_isyarat_kita.bat](backend/start_isyarat_kita.bat)** (klik dua kali atau lewat terminal):
-```powershell
-cd backend
-.\start_isyarat_kita.bat
-```
-Skrip ini otomatis membuka dua jendela CMD:
-1. **Backend FastAPI:** Mengaktifkan `venv` dan menjalankan `uvicorn app.main:app --host 0.0.0.0 --port 8000`.
-2. **Cloudflare Tunnel Sync:** Menjalankan `python tunnel_sync.py` yang membuat Cloudflare Tunnel ke `http://127.0.0.1:8000`, mendeteksi URL `https://xxxx.trycloudflare.com`, langsung menyinkronkannya ke Render Router (`https://isyarat-kita.onrender.com/update-url`), serta mengirim *keep-alive* setiap 10 menit.
+### A. Mode Lokal (Windows)
+- **Sekali klik (Backend + Cloudflare Tunnel + Sync ke Render):**
+  Jalankan `backend\start_isyarat_kita.bat`. Tunggu hingga muncul `[SYNC] Berhasil kirim ke Render (HTTP 200)`.
+- **Sekali klik (Backend Lokal + DB Docker untuk development):**
+  Jalankan `backend\run.bat`.
+- **Manual via Terminal:**
+  ```powershell
+  # Terminal 1 - Backend
+  cd backend
+  .\venv\Scripts\activate
+  uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload --reload-dir app
 
-> Setelah muncul log `[SYNC] Berhasil kirim ke Render (HTTP 200)`, aplikasi APK di HP bisa langsung digunakan dari jaringan mana pun (Wi-Fi maupun data seluler) tanpa ubah kode atau build ulang.
+  # Terminal 2 - Mobile App
+  cd mobile-app
+  npx expo start
+  ```
 
-### Opsi 2: Mode Manual / Development Lokal
-1. **Jalankan Backend FastAPI secara manual:**
-   ```powershell
+### B. Mode Production (Docker / VPS Ubuntu 24.04 — 2 vCPU, 3 GB RAM)
+1. Pastikan file `backend/.env` sudah dibuat dan diisi di VPS.
+2. **Build & jalankan di background:**
+   ```bash
    cd backend
-   .\venv\Scripts\activate
-   uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload --reload-dir app
+   docker compose up -d --build
    ```
-   - Backend otomatis memilih PostgreSQL lokal (`DATABASE_URL_LOCAL`) bila aktif, atau *fallback* ke Neon Cloud (`DATABASE_URL_DEPLOY`) bila lokal mati.
-   - Cek status server di `http://127.0.0.1:8000/health` — pastikan `status: "ok"`, `ai_mode: "model"`, dan `model_loaded: true`.
-
-2. **Jalankan Mobile App (Expo):**
-   ```powershell
-   cd mobile-app
-   npx expo start
+3. **Cek log container:**
+   ```bash
+   docker compose logs -f backend
    ```
-   *(Untuk build APK preview Android yang memuat `react-native-vision-camera`, jalankan `eas build -p android --profile preview`.)*
+4. **Stop / Restart container:**
+   ```bash
+   docker compose down
+   docker compose restart backend
+   ```
+5. **Update aplikasi dari GitHub:**
+   ```bash
+   git pull origin main
+   cd backend
+   docker compose up -d --build
+   ```
 
-### Konfigurasi URL Server di Aplikasi Mobile
-Aplikasi menggunakan sistem prioritas URL di `mobile-app/services/apiConfig.ts`:
-1. **Mode Otomatis (Default APK):** Saat dibuka, aplikasi otomatis memanggil `GET https://isyarat-kita.onrender.com/get-url` untuk mengambil link Cloudflare Tunnel terbaru. Jika link tunnel berubah di tengah penggunaan (error jaringan / 502 / 503 / 504), aplikasi otomatis mengambil ulang URL baru dan me-*retry* permintaan 1 kali.
-2. **Mode Manual Override (Cadangan / Wi-Fi Lokal):** Buka menu **Pengaturan (ikon gerigi)** → masukkan IP lokal (contoh: `http://192.168.1.6:8000`) atau link `trycloudflare.com` secara manual → tekan **Simpan & Tes (`/health`)**. Untuk kembali ke mode otomatis kapan saja, tekan tombol **Auto Router**.
+### C. Verifikasi & Daftar Endpoint API Utama
+Buka Swagger UI di `http://localhost:8000/docs` atau verifikasi *health check*:
+```bash
+curl http://127.0.0.1:8000/health
+```
+Contoh respons normal:
+```json
+{"status":"ok","database":"connected","db_source":"local","ai_mode":"model","model_loaded":true,"load_error":null}
+```
+
+| Method & Endpoint | Fungsi |
+| :--- | :--- |
+| `GET /health` (dan `/api/health`) | Cek status API, database (`db_source`), dan kesiapan model AI (`model_loaded`) |
+| `POST /api/predict-sign` | Klasifikasi frame tangan BISINDO (`image_base64` / multipart `file`) |
+| `POST /api/correct-word` | Koreksi ejaan jari BISINDO menjadi kata baku |
+| `POST /api/refine-text` | Merangkai gloss menjadi kalimat natural (+ opsional `include_reply` Chat AI) |
+| `POST /api/chat-ai` | Menghasilkan balasan Chat AI dua arah yang ramah untuk TTS |
+| `POST /api/stt` | Speech-to-Text (`faster-whisper`, Bahasa Indonesia) |
+| `POST /api/tts` | Multi-Voice Text-to-Speech (`edge-tts` / `gTTS`) |
+| `POST /api/classify-sound` | Deteksi cepat pola suara darurat & filter anti-gesekan mic |
+| `POST /api/auth/register`, `/api/auth/login` | Registrasi & login pengguna JWT |
+| `GET/POST/PUT/DELETE /api/cards` | Manajemen Kartu Komunikasi Cepat |
+
+---
+
+## 8. Troubleshooting Umum
+
+| Masalah | Penyebab | Solusi Cepat |
+| :--- | :--- | :--- |
+| **Port `8000` atau `15432` bentrok** | Ada proses Uvicorn/PostgreSQL lain yang masih berjalan | Tutup proses lama, atau ubah `API_PORT` / `DB_PORT` di `backend/.env`. |
+| **`ai_mode: "mock"` / `model_loaded: false`** | File `bisindo_convnext_tiny_gated_FINAL.pth` belum ada atau gagal diunduh | Pastikan `AI_MOCK_MODE=false` dan `AI_MODEL_URL` valid di `backend/.env`, lalu restart backend agar auto-download berjalan. Cek detailnya di field `load_error` pada `/health`. |
+| **Error koneksi database saat startup** | Docker Postgres belum menyala atau URL Neon di `.env` salah | Jalankan `docker compose --profile local-db up -d postgres` atau periksa `DATABASE_URL_DEPLOY` (pastikan ada `?sslmode=require`). |
+| **Error `libGL.so.1` / `libglib` di Linux** | Memakai `opencv-python` biasa atau paket OS Docker belum lengkap | Pastikan `requirements.txt` memakai `opencv-python-headless` dan build ulang menggunakan `Dockerfile` yang sudah menyertakan `libgl1` & `libglib2.0-0`. |
+| **Kamera Web/Mobile tidak terdeteksi di Expo Go** | `react-native-vision-camera` adalah modul native kustom | Gunakan **Development Build** (`npx expo run:android`) atau **APK Preview** (`eas build -p android --profile preview`), bukan Expo Go standar. |
+| **Aplikasi HP gagal konek setelah backend restart** | Link `trycloudflare.com` berubah | Tunggu `tunnel_sync.py` mencetak `[SYNC] Berhasil kirim ke Render (HTTP 200)` — aplikasi akan otomatis me-refresh URL baru dalam 1x retry, atau buka **Pengaturan → Auto Router**. |
 
 ---
 
 ## Lisensi
-Didistribusikan di bawah lisensi MIT. Lihat file [LICENSE](LICENSE) untuk informasi lengkap.
+Didistribusikan di bawah lisensi MIT. Lihat file [LICENSE](LICENSE).

@@ -26,9 +26,12 @@ import {
   UserSettings,
 } from "@/services/api";
 import {
+  DEFAULT_RENDER_URL,
   getApiBaseUrl,
   getManualBaseUrl,
-  RENDER_ROUTER_URL,
+  initApiConfig,
+  isDefaultRenderUrl,
+  isTunnelUrl,
   resetCachedBaseUrl,
   setManualBaseUrl,
   subscribeApiBaseUrl,
@@ -44,7 +47,7 @@ const STORAGE_KEYS = {
 
 export type ThemeMode = "light" | "dark" | "system";
 
-const FALLBACK_SERVER_URL = RENDER_ROUTER_URL;
+const FALLBACK_SERVER_URL = DEFAULT_RENDER_URL;
 
 const DEFAULT_SETTINGS: UserSettings = {
   alert_threshold_db: 75,
@@ -224,19 +227,23 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           setColorScheme(resolvedTheme);
         }
 
-        // Prioritas 1: Manual Override di apiConfig; bila belum ada, auto-fetch tunnel aktif dari Render Router
+        // Migrasi aman: hanya pertahankan URL legacy sebagai manualServerUrl jika BUKAN URL default/lokal lama & BUKAN link trycloudflare.com sementara
         let manualUrl = await getManualBaseUrl();
         if (!manualUrl && savedUrl[1]) {
           const legacyStored = normalizeBaseUrl(savedUrl[1]);
           if (
             legacyStored &&
             !isLegacyDefaultUrl(legacyStored) &&
-            legacyStored.toLowerCase() !== RENDER_ROUTER_URL.toLowerCase()
+            !isDefaultRenderUrl(legacyStored) &&
+            !isTunnelUrl(legacyStored)
           ) {
             manualUrl = await setManualBaseUrl(legacyStored);
+          } else {
+            await AsyncStorage.removeItem(STORAGE_KEYS.SERVER_URL);
           }
         }
-        const resolvedUrl = manualUrl || (await getApiBaseUrl());
+
+        const { initialUrl, isManual, refreshPromise } = await initApiConfig();
         const resolvedToken = savedToken[1] || null;
         const resolvedUser: UserProfile | null = savedUserRaw[1]
           ? JSON.parse(savedUserRaw[1])
@@ -247,21 +254,25 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
         if (!active) return;
 
-        setIsManualServerUrl(Boolean(manualUrl));
-        setServerUrlState(resolvedUrl);
+        setIsManualServerUrl(isManual);
+        setServerUrlState(initialUrl);
         setAuthToken(resolvedToken);
         setUser(resolvedUser);
         setSettings(resolvedSettings);
         setIsHydrated(true);
 
-        // Cek health & muat data awal secara paralel
-        refreshHealth(resolvedUrl);
-        refreshCardsWith(resolvedUrl, resolvedToken);
+        // Jika mode otomatis, selalu resolve ulang dari DEFAULT_RENDER_URL saat app startup di background
+        const latestUrl = refreshPromise ? await refreshPromise : initialUrl;
+        if (!active) return;
+
+        setServerUrlState(latestUrl);
+        refreshHealth(latestUrl);
+        refreshCardsWith(latestUrl, resolvedToken);
         if (resolvedToken) {
-          refreshLogsWith(resolvedUrl, resolvedToken);
-          refreshAlertsWith(resolvedUrl, resolvedToken);
+          refreshLogsWith(latestUrl, resolvedToken);
+          refreshAlertsWith(latestUrl, resolvedToken);
           api
-            .getSettings(resolvedUrl, resolvedToken)
+            .getSettings(latestUrl, resolvedToken)
             .then((remote) => {
               if (!active) return;
               setSettings(remote);
@@ -319,8 +330,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const updateServerUrl = useCallback(
     async (newUrl: string): Promise<boolean> => {
       const clean = normalizeBaseUrl(newUrl);
-      const isRouterOrEmpty =
-        !clean || clean.toLowerCase() === RENDER_ROUTER_URL.toLowerCase();
+      const isRouterOrEmpty = !clean || isDefaultRenderUrl(clean);
 
       let targetUrl: string;
       if (isRouterOrEmpty) {
@@ -331,7 +341,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         targetUrl = await getApiBaseUrl(true);
       } else {
         await setManualBaseUrl(clean);
-        await AsyncStorage.setItem(STORAGE_KEYS.SERVER_URL, clean);
+        await AsyncStorage.removeItem(STORAGE_KEYS.SERVER_URL);
         setIsManualServerUrl(true);
         targetUrl = clean;
       }
